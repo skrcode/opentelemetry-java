@@ -17,6 +17,9 @@ import javax.annotation.concurrent.Immutable;
 final class ArrayBackedAttributes extends ImmutableKeyValuePairs<AttributeKey<?>, Object>
     implements Attributes {
 
+  // Preserve the small-set and early-key fast path before using binary search for larger sets.
+  private static final int LINEAR_SEARCH_PREFIX_SIZE = 4;
+
   // We only compare the key name, not type, when constructing, to allow deduping keys with the
   // same name but different type.
   private static final Comparator<AttributeKey<?>> KEY_COMPARATOR_FOR_CONSTRUCTION =
@@ -50,22 +53,39 @@ final class ArrayBackedAttributes extends ImmutableKeyValuePairs<AttributeKey<?>
     if (key == null) {
       return null;
     }
-    if (key.getType() == AttributeType.VALUE) {
-      return (T) getAsValue(key.getKey());
-    }
-    // Check if we're looking for an array type but have a VALUE with empty array
-    if (isArrayType(key.getType())) {
-      T value = (T) super.get(key);
-      if (value == null) {
-        // Check if there's a VALUE with the same key that contains an empty array
-        Value<?> valueAttr = getValueAttribute(key.getKey());
-        if (valueAttr != null && isEmptyArray(valueAttr)) {
-          return (T) Collections.emptyList();
+    Object[] data = getData();
+    int size = data.length / 2;
+    int prefixSize = Math.min(size, LINEAR_SEARCH_PREFIX_SIZE);
+    if (key.getType() != AttributeType.VALUE) {
+      for (int i = 0; i < prefixSize; i++) {
+        int keyIndex = i * 2;
+        if (key.equals(data[keyIndex])) {
+          return (T) data[keyIndex + 1];
         }
       }
-      return value;
+      if (size <= LINEAR_SEARCH_PREFIX_SIZE && !isArrayType(key.getType())) {
+        return null;
+      }
     }
-    return (T) super.get(key);
+    int keyIndex = findKeyIndex(key.getKey(), data, prefixSize);
+    if (keyIndex < 0) {
+      return null;
+    }
+    AttributeKey<?> storedKey = (AttributeKey<?>) data[keyIndex];
+    Object storedValue = data[keyIndex + 1];
+    if (key.getType() == AttributeType.VALUE) {
+      return (T) asValue(storedKey.getType(), storedValue);
+    }
+    if (key.equals(storedKey)) {
+      return (T) storedValue;
+    }
+    // Check if we're looking for an array type but have a VALUE with empty array
+    if (isArrayType(key.getType())
+        && storedKey.getType() == AttributeType.VALUE
+        && isEmptyArray((Value<?>) storedValue)) {
+      return (T) Collections.emptyList();
+    }
+    return null;
   }
 
   private static boolean isArrayType(AttributeType type) {
@@ -73,18 +93,6 @@ final class ArrayBackedAttributes extends ImmutableKeyValuePairs<AttributeKey<?>
         || type == AttributeType.LONG_ARRAY
         || type == AttributeType.DOUBLE_ARRAY
         || type == AttributeType.BOOLEAN_ARRAY;
-  }
-
-  @Nullable
-  private Value<?> getValueAttribute(String keyName) {
-    List<Object> data = data();
-    for (int i = 0; i < data.size(); i += 2) {
-      AttributeKey<?> currentKey = (AttributeKey<?>) data.get(i);
-      if (currentKey.getKey().equals(keyName) && currentKey.getType() == AttributeType.VALUE) {
-        return (Value<?>) data.get(i + 1);
-      }
-    }
-    return null;
   }
 
   private static boolean isEmptyArray(Value<?> value) {
@@ -96,18 +104,29 @@ final class ArrayBackedAttributes extends ImmutableKeyValuePairs<AttributeKey<?>
     return arrayValues.isEmpty();
   }
 
-  @Nullable
-  private Value<?> getAsValue(String keyName) {
-    // Find any attribute with the same key name and convert it to Value
-    List<Object> data = data();
-    for (int i = 0; i < data.size(); i += 2) {
-      AttributeKey<?> currentKey = (AttributeKey<?>) data.get(i);
-      if (currentKey.getKey().equals(keyName)) {
-        Object value = data.get(i + 1);
-        return asValue(currentKey.getType(), value);
+  private static int findKeyIndex(String keyName, Object[] data, int prefixSize) {
+    for (int i = 0; i < prefixSize; i++) {
+      int keyIndex = i * 2;
+      if (keyName.equals(((AttributeKey<?>) data[keyIndex]).getKey())) {
+        return keyIndex;
       }
     }
-    return null;
+
+    int low = prefixSize;
+    int high = data.length / 2 - 1;
+    while (low <= high) {
+      int middle = (low + high) >>> 1;
+      int keyIndex = middle * 2;
+      int comparison = keyName.compareTo(((AttributeKey<?>) data[keyIndex]).getKey());
+      if (comparison < 0) {
+        high = middle - 1;
+      } else if (comparison > 0) {
+        low = middle + 1;
+      } else {
+        return keyIndex;
+      }
+    }
+    return -1;
   }
 
   @SuppressWarnings("unchecked")
