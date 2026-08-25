@@ -24,6 +24,7 @@ import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
+import java.util.Locale;
 import java.util.Map;
 import java.util.NoSuchElementException;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -745,6 +746,22 @@ class AttributesTest {
     assertThat(fiveElements.get(longKey("long"))).isEqualTo(1L);
     assertThat(fiveElements.get(valueKey("value"))).isEqualTo(Value.of(new byte[] {1, 2, 3}));
     assertThat(fiveElements.get(valueKey("value")).getType()).isEqualTo(ValueType.BYTES);
+  }
+
+  @Test
+  void getFromLargeAttributes() {
+    AttributesBuilder builder = Attributes.builder();
+    for (int i = 0; i < 128; i++) {
+      builder.put(stringKey(String.format(Locale.ROOT, "attribute-%03d", i)), "value-" + i);
+    }
+    Attributes attributes = builder.build();
+
+    assertThat(attributes.get(stringKey("attribute-000"))).isEqualTo("value-0");
+    assertThat(attributes.get(stringKey("attribute-064"))).isEqualTo("value-64");
+    assertThat(attributes.get(stringKey("attribute-127"))).isEqualTo("value-127");
+    assertThat(attributes.get(valueKey("attribute-127"))).isEqualTo(Value.of("value-127"));
+    assertThat(attributes.get(longKey("attribute-127"))).isNull();
+    assertThat(attributes.get(stringKey("attribute-missing"))).isNull();
   }
 
   @Test
